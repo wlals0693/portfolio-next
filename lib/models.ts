@@ -1,4 +1,21 @@
 import mongoose, { Schema } from "mongoose";
+export const RateBucketModel =
+  mongoose.models.RateBucket ||
+  mongoose.model(
+    "RateBucket",
+    new Schema(
+      {
+        _id: { type: String, required: true },
+        count: { type: Number, required: true },
+        expiresAt: {
+          type: Date,
+          required: true,
+          index: { expireAfterSeconds: 0 },
+        },
+      },
+      { versionKey: false },
+    ),
+  );
 const comment = new Schema(
   {
     authorId: { type: Schema.Types.ObjectId, ref: "User", default: null },

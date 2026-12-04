@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { isValidObjectId } from "mongoose";
 import { requireUser } from "@/lib/permissions";
 import { ProjectModel } from "@/lib/models";
-import { failure, text, HttpError } from "@/lib/api";
+import { failure, text, HttpError, jsonBody } from "@/lib/api";
 import { serializeProject } from "@/lib/projects";
 type Context = { params: Promise<{ id: string; commentId: string }> };
 async function change(request: Request, { params }: Context, remove: boolean) {
@@ -20,7 +20,7 @@ async function change(request: Request, { params }: Context, remove: boolean) {
       ? { $pull: { comments: { _id: commentId } } }
       : {
           $set: {
-            "comments.$.content": text((await request.json()).content, 1000),
+            "comments.$.content": text((await jsonBody(request)).content, 1000),
           },
         };
     const project = await ProjectModel.findOneAndUpdate(filter, update, {

@@ -1,17 +1,27 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
 import { MessageModel } from "@/lib/models";
-import { databaseRequired, failure } from "@/lib/api";
+import { databaseRequired, failure, jsonBody, InputError } from "@/lib/api";
 import { requireAdmin } from "@/lib/permissions";
 
 export async function POST(request: Request) {
   try {
     await requireAdmin(request);
-    const body = await request.json();
+    const body = await jsonBody(request);
+    if (
+      body.page !== undefined &&
+      (!Number.isSafeInteger(body.page) ||
+        typeof body.page !== "number" ||
+        body.page < 1 ||
+        body.page > 100000)
+    )
+      throw new InputError("페이지 번호를 확인해주세요.");
     databaseRequired();
     await connectDB();
     const page =
-      Number.isSafeInteger(body.page) && body.page > 0
+      typeof body.page === "number" &&
+      Number.isSafeInteger(body.page) &&
+      body.page > 0
         ? Math.min(body.page, 100000)
         : 1;
     const limit = 20;

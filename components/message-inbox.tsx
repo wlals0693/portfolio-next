@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { useSession } from "next-auth/react";
 import { Inbox, RefreshCw } from "lucide-react";
+import UserText from "./user-text";
 type Message = {
   id: string;
   name: string;
@@ -98,7 +99,7 @@ export default function MessageInbox() {
                     <a className="inbox-email" href={`mailto:${m.email}`}>
                       {m.email}
                     </a>
-                    <p>{m.content}</p>
+                    <UserText content={m.content} />
                   </article>
                 ))}
               </div>

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { Project } from "@/lib/types";
 import { External } from "./shared";
+import UserText from "./user-text";
 async function request(path: string, data?: unknown, method = "POST") {
   const r = await fetch(path, {
     method,
@@ -384,7 +385,7 @@ export default function Projects({
                           </div>
                         </form>
                       ) : (
-                        <p>{c.content}</p>
+                        <UserText content={c.content} />
                       )}
                       {(c.authorId === user?.id || admin) && (
                         <div className="comment-controls">

@@ -77,4 +77,41 @@ Vercel CLI 로그인 및 프로젝트 연결 후 `node scripts/configure-vercel.
 
 Auth.js 참고: https://authjs.dev/getting-started/authentication/credentials · https://authjs.dev/guides/role-based-access-control
 
-현재 작업 범위는 역할·소유권 검증과 기존 기능 개선입니다. 이메일 인증·비밀번호 재설정·분산 Rate Limiting은 별도 확장 과제입니다.
+## 12~14주차 보안 보완
+
+| 항목                      | 구현                                                                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 로그인 반복 제한          | 정규화한 이메일별 1분 5회 + IP별 1분 60회. Auth.js의 실제 credentials POST 처리 전에 검사                                      |
+| 메시지·회원가입 도배 방지 | IP별 메시지 1분 3회, 회원가입 1시간 10회                                                                                       |
+| 댓글 도배 방지            | 로그인 사용자별 댓글 작성 1분 5회                                                                                              |
+| 제한 응답                 | HTTP 429, Retry-After 헤더와 대기 시간. 로그인 폼에도 비밀번호 오류와 구분한 안내                                              |
+| 공유 카운터               | MongoDB `ratebuckets`의 고유 `_id`와 원자적 `$inc`. 다중 서버에서도 공유. 이메일·IP는 HMAC 해시로 저장                         |
+| 만료                      | 시각을 포함한 고정 윈도우 키로 제한 초기화. TTL 인덱스는 오래된 데이터 정리용이며 삭제 시점을 제한 해제 조건으로 사용하지 않음 |
+| 입력 검증                 | 문자열·객체·허용값·길이·URL 검증 통일. JSON 배열/null 및 32KB 초과 요청 거부. 로그인은 8KB 제한                                |
+| XSS                       | 댓글·메시지는 공통 UserText로 텍스트 렌더링. HTML을 직접 주입하지 않으며 줄바꿈은 CSS로 처리                                   |
+| 헤더                      | nosniff, X-Frame-Options DENY, Referrer-Policy, Permissions-Policy를 전역 적용                                                 |
+| 자동 검사                 | GitHub push/PR 때 단위 테스트·빌드·타입 검사·격리 MongoDB 통합 테스트·Git 변경 이력 시크릿 스캔                                |
+
+고정 윈도우는 경계 직전·직후에 요청이 몰릴 수 있는 한계가 있습니다. IP는 Vercel에서 제공하는 `x-vercel-forwarded-for`만 사용하며, 로컬에서는 하나의 `local` IP 버킷을 공유합니다. 이메일별 제한은 표적 계정의 정상 로그인도 잠시 제한할 수 있으므로 실제 운영 규모에 따라 기준을 조정해야 합니다. DB 장애 시 제한 검사를 생략해 저장·인증을 허용하지 않습니다. CSP는 기존 Google Fonts·테마 스크립트 등의 별도 조정이 필요하므로 이번 범위에서 강제 적용하지 않았습니다.
+
+```powershell
+npm.cmd test
+# 별도의 테스트 DB에서 서버와 검증 스크립트를 실행 (운영 DB 사용 금지)
+$env:MONGODB_DB='portfolio_security_test'
+npm.cmd run build
+npm.cmd run start -- --port 3002
+# 다른 터미널에도 동일한 MONGODB_DB와 TEST_BASE_URL 설정
+$env:MONGODB_DB='portfolio_security_test'
+$env:TEST_BASE_URL='http://localhost:3002'
+npm.cmd run verify:security
+```
+
+보안 검증은 `_test` 또는 `_ci`로 끝나는 DB에서만 실행합니다. 테스트 DB의 ratebuckets는 검증 전후 초기화합니다. 운영 DB·실제 관리자 계정은 수정하지 않습니다. 일반 Auth.js 검증에 더해 동시 댓글8회 중5회만 저장, 메시지5회 중3회만 저장, 실제 로그인6번째429, 윈도우 경계 제한 해제, XSS 텍스트 렌더링, 잘못된 객체·배열·초대형 입력과 헤더4종을 검사합니다.
+
+자동 검사 실패가 Vercel의 별도 Git 자동 배포를 자동으로 중단시키지는 않습니다. 배포 차단까지 강제하려면 저장소의 main 보호 규칙에 필수 검사로 지정하고 PR 병합 방식으로 운영해야 합니다. 이번 변경에서는 저장소 보호 설정을 임의로 바꾸지 않았습니다.
+
+발표 시에는 ‘로그인6회 → 대기 안내’, ‘메시지 반복 전송 →429’, ‘Network에서 헤더4종 확인’, ‘댓글에 HTML 입력 → 글자로 표시’, ‘GitHub Actions 성공 화면’을 시연할 수 있습니다. 취약한 버전을 공개 배포해서 시연하지 않습니다.
+
+시크릿 스캐너: https://github.com/gitleaks/gitleaks-action · MongoDB TTL: https://www.mongodb.com/docs/manual/core/index-ttl/
+
+이메일 인증·비밀번호 재설정·CSP 세부 조정은 별도 확장 과제입니다.

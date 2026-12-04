@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { isValidObjectId } from "mongoose";
 import { ProjectModel } from "@/lib/models";
 import { serializeProject } from "@/lib/projects";
-import { failure, HttpError } from "@/lib/api";
+import { failure, HttpError, jsonBody } from "@/lib/api";
 import { requireAdmin } from "@/lib/permissions";
 import { projectInput } from "@/lib/project-input";
 type Context = { params: Promise<{ id: string }> };
@@ -12,7 +12,7 @@ export async function PATCH(request: Request, { params }: Context) {
     const { id } = await params;
     if (!isValidObjectId(id))
       throw new HttpError(404, "프로젝트를 찾을 수 없습니다.");
-    const data = projectInput(await request.json());
+    const data = projectInput(await jsonBody(request));
     const p = await ProjectModel.findByIdAndUpdate(
       id,
       { $set: data },

@@ -29,7 +29,13 @@ export default function AuthForm({ register = false }: { register?: boolean }) {
             password: values.password,
             redirect: false,
           });
-          if (result?.error)
+          if (result?.status === 429 || result?.error === "RateLimited") {
+            const seconds = result?.code?.replace("retry_", "") || "60";
+            throw new Error(
+              `로그인 시도가 너무 많습니다. ${seconds}초 후 다시 시도해주세요.`,
+            );
+          }
+          if (!result?.ok || result?.error)
             throw new Error("이메일 또는 비밀번호를 확인해주세요.");
           window.location.assign("/projects");
         } catch (e) {

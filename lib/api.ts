@@ -1,57 +1,87 @@
 import { NextResponse } from "next/server";
 import { hasDatabase } from "./db";
-export class InputError extends Error {}
+import { InputError, object } from "./validation";
+export { InputError, text, url, choice, email, object } from "./validation";
 export class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    public retryAfterSeconds?: number,
   ) {
     super(message);
   }
 }
-export function text(value: unknown, max: number, required = true) {
-  if (
-    typeof value !== "string" ||
-    (required && !value.trim()) ||
-    value.length > max
-  )
-    throw new InputError("입력값과 글자 수를 확인해주세요.");
-  return value.trim();
-}
-export function url(value: unknown, required = false) {
-  const v = text(value ?? "", 2048, required);
-  if (!v) return "";
+export async function limitedText(request: Request, maxBytes = 32768) {
+  const reader = request.body?.getReader();
+  if (!reader) return "";
+  let size = 0;
+  const parts: Uint8Array[] = [];
   try {
-    const parsed = new URL(v);
-    if (!["https:", "http:"].includes(parsed.protocol)) throw 0;
-    return parsed.href;
-  } catch {
-    throw new InputError("http 또는 https 주소를 입력해주세요.");
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new HttpError(413, "요청 내용이 너무 큽니다.");
+      }
+      parts.push(value);
+    }
+  } finally {
+    reader.releaseLock();
   }
+  return Buffer.concat(parts).toString("utf8");
+}
+export async function jsonBody(request: Request) {
+  if (
+    !request.headers
+      .get("content-type")
+      ?.toLowerCase()
+      .startsWith("application/json")
+  )
+    throw new HttpError(415, "JSON 형식으로 요청해주세요.");
+  return object(JSON.parse(await limitedText(request)));
+}
+export function sameOrigin(request: Request) {
+  const origin = request.headers.get("origin");
+  if (origin && origin !== new URL(request.url).origin)
+    throw new HttpError(403, "허용되지 않은 요청입니다.");
 }
 export function databaseRequired() {
   if (!hasDatabase()) throw new Error("DB_NOT_CONFIGURED");
 }
 export function failure(error: unknown) {
-  if (error instanceof HttpError)
+  const headers: Record<string, string> = { "Cache-Control": "no-store" };
+  if (error instanceof HttpError) {
+    if (error.retryAfterSeconds)
+      headers["Retry-After"] = String(error.retryAfterSeconds);
     return NextResponse.json(
-      { error: error.message },
-      { status: error.status, headers: { "Cache-Control": "no-store" } },
+      {
+        error: error.message,
+        ...(error.retryAfterSeconds
+          ? { retryAfterSeconds: error.retryAfterSeconds }
+          : {}),
+      },
+      { status: error.status, headers },
     );
-  if (error instanceof SyntaxError)
+  }
+  if (error instanceof SyntaxError || error instanceof InputError)
     return NextResponse.json(
-      { error: "요청 형식이 올바르지 않습니다." },
-      { status: 400 },
+      {
+        error:
+          error instanceof InputError
+            ? error.message
+            : "요청 형식이 올바르지 않습니다.",
+      },
+      { status: 400, headers },
     );
-  if (error instanceof InputError)
-    return NextResponse.json({ error: error.message }, { status: 400 });
   return NextResponse.json(
     {
       error:
         error instanceof Error && error.message === "DB_NOT_CONFIGURED"
           ? "MongoDB 연결 설정이 필요합니다. 관리자에게 문의해주세요."
-          : "저장하지 못했습니다. DB 연결을 확인하고 다시 시도해주세요.",
+          : "요청을 처리하지 못했습니다. 잠시 후 다시 시도해주세요.",
     },
-    { status: 503 },
+    { status: 503, headers },
   );
 }

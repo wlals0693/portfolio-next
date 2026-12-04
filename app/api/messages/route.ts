@@ -1,18 +1,26 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
 import { MessageModel } from "@/lib/models";
-import { text, failure, databaseRequired, InputError } from "@/lib/api";
+import {
+  text,
+  failure,
+  databaseRequired,
+  jsonBody,
+  email,
+  sameOrigin,
+} from "@/lib/api";
+import { limitRequest } from "@/lib/rate-limit";
 export async function POST(request: Request) {
   try {
+    sameOrigin(request);
     databaseRequired();
-    const b = await request.json();
+    const b = await jsonBody(request);
     const data = {
       name: text(b.name, 40),
-      email: text(b.email, 254),
+      email: email(b.email),
       content: text(b.content, 1000),
     };
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(data.email))
-      throw new InputError("이메일 주소를 확인해주세요.");
+    await limitRequest(request, "message");
     await connectDB();
     await MessageModel.create(data);
     return NextResponse.json(

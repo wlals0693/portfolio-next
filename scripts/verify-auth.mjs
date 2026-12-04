@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import { setServers } from "node:dns/promises";
 import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
+import { createHmac } from "node:crypto";
 nextEnv.loadEnvConfig(process.cwd());
 const base = process.env.TEST_BASE_URL || "http://localhost:3001";
 const marker = `auth-test-${randomUUID().slice(0, 8)}`;
@@ -85,6 +86,13 @@ try {
     await mongoose.connect(process.env.MONGODB_URI, options);
   }
   const db = mongoose.connection;
+  if (process.env.SECURITY_TESTS === "1") {
+    assert.ok(
+      /(_test|_ci)$/.test(process.env.MONGODB_DB || ""),
+      "별도 테스트 DB가 필요합니다.",
+    );
+    await db.collection("ratebuckets").deleteMany({});
+  }
   for (const email of emails) {
     const r = await anon.send("/api/register", {
       name: marker,
@@ -194,21 +202,19 @@ try {
     "PASS: 작성자 위조 차단·사용자 B의 IDOR 수정/삭제 거부·본인 수정/삭제 성공",
   );
   const legacyId = new mongoose.Types.ObjectId();
-  await db
-    .collection("projects")
-    .updateOne(
-      { _id: new mongoose.Types.ObjectId(projectId) },
-      {
-        $push: {
-          comments: {
-            _id: legacyId,
-            name: marker,
-            content: "legacy",
-            createdAt: new Date(),
-          },
+  await db.collection("projects").updateOne(
+    { _id: new mongoose.Types.ObjectId(projectId) },
+    {
+      $push: {
+        comments: {
+          _id: legacyId,
+          name: marker,
+          content: "legacy",
+          createdAt: new Date(),
         },
       },
-    );
+    },
+  );
   const legacyPath = `/api/projects/${projectId}/comments/${legacyId}`;
   assert.equal((await a.send(legacyPath, undefined, "DELETE")).status, 404);
   assert.equal((await admin.send(legacyPath, undefined, "DELETE")).status, 200);
@@ -239,6 +245,160 @@ try {
       .deleteOne({ key: "wardrobe", summary: marker });
   statusTouched = false;
   console.log("PASS: 진행 상태 관리자 DB 저장·일반회원 차단 (원래 상태 복원)");
+  if (process.env.SECURITY_TESTS === "1") {
+    const { enforceLimit } = await import("../lib/rate-limit.ts");
+    const { HttpError } = await import("../lib/api.ts");
+    const { securityHeaders } = await import("../lib/security-headers.ts");
+    for (const path of ["/", "/about", "/projects", "/api/auth/csrf"]) {
+      const response = await fetch(base + path);
+      assert.equal(response.status, 200);
+      for (const [key, value] of Object.entries(securityHeaders))
+        assert.equal(response.headers.get(key), value, key);
+    }
+    assert.equal((await fetch(base + "/api/debug/env")).status, 404);
+    console.log("PASS: 페이지·API 보안 헤더 4종 및 디버그 엔드포인트404");
+    assert.equal((await anon.send("/api/register", null)).status, 415);
+    assert.equal((await anon.send("/api/register", [])).status, 400);
+    assert.equal(
+      (
+        await anon.send("/api/register", {
+          name: marker,
+          email: { $ne: null },
+          password,
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await anon.send("/api/messages", {
+          name: marker,
+          email: emails[0],
+          content: { $ne: null },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (await admin.send("/api/projects", { ...input, category: ["기타"] }))
+        .status,
+      400,
+    );
+    assert.equal(
+      (
+        await admin.send(
+          "/api/current",
+          { summary: marker, milestones: [null] },
+          "PATCH",
+        )
+      ).status,
+      400,
+    );
+    const oversize = await a.send(`/api/projects/${projectId}/comments`, {
+      content: "a".repeat(40000),
+    });
+    assert.equal(oversize.status, 413);
+    const payload = "<img src=x onerror=alert(1)>\n<script>alert(1)</script>";
+    const xss = await a.send(`/api/projects/${projectId}/comments`, {
+      content: payload,
+    });
+    assert.equal(xss.status, 201);
+    assert.equal(xss.data.comments.at(-1).content, payload);
+    const markup = await (await fetch(base + "/projects")).text();
+    assert.ok(!markup.includes(payload));
+    console.log(
+      "PASS: 객체·배열·초대형 입력 거부, 저장된 XSS 문자열 텍스트 렌더링",
+    );
+    // 서로 다른 요청을 동시에 보내도 회원별 댓글 제한을 넘어서는 저장은 일어나지 않습니다.
+    const remaining = 60000 - (Date.now() % 60000);
+    if (remaining < 10000)
+      await new Promise((resolve) => setTimeout(resolve, remaining + 100));
+    const comments = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        b.send(`/api/projects/${projectId}/comments`, { content: marker }),
+      ),
+    );
+    assert.equal(comments.filter((r) => r.status === 201).length, 5);
+    assert.equal(comments.filter((r) => r.status === 429).length, 3);
+    assert.ok(
+      Number(
+        comments.find((r) => r.status === 429).headers.get("retry-after"),
+      ) >= 1,
+    );
+    const messages = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        anon.send("/api/messages", {
+          name: marker,
+          email: emails[0],
+          content: marker,
+        }),
+      ),
+    );
+    assert.equal(messages.filter((r) => r.status === 201).length, 3);
+    assert.equal(messages.filter((r) => r.status === 429).length, 2);
+    console.log(
+      "PASS: 동시 요청에서도 댓글5회·메시지3회까지만 저장, 초과429·Retry-After",
+    );
+    const loginRemaining = 60000 - (Date.now() % 60000);
+    if (loginRemaining < 10000)
+      await new Promise((resolve) => setTimeout(resolve, loginRemaining + 100));
+    const csrf = (await anon.send("/api/auth/csrf", undefined, "GET")).data
+      .csrfToken;
+    const loginEmail = `${marker}-missing@example.com`;
+    const loginBody = {
+      csrfToken: csrf,
+      email: loginEmail,
+      password: "incorrect-password",
+      callbackUrl: base + "/projects",
+    };
+    for (let n = 0; n < 5; n++) {
+      const response = await anon.send(
+        "/api/auth/callback/credentials",
+        loginBody,
+        "POST",
+        true,
+      );
+      assert.notEqual(response.status, 429);
+    }
+    const blocked = await anon.send(
+      "/api/auth/callback/credentials",
+      loginBody,
+      "POST",
+      true,
+    );
+    assert.equal(blocked.status, 429);
+    assert.ok(blocked.data.url.includes("RateLimited"));
+    assert.ok(blocked.headers.get("retry-after"));
+    // 같은 이메일에 대문자·주변 공백을 넣어도 카운터 우회 불가
+    assert.equal(
+      (
+        await anon.send(
+          "/api/auth/callback/credentials",
+          { ...loginBody, email: ` ${loginEmail.toUpperCase()} ` },
+          "POST",
+          true,
+        )
+      ).status,
+      429,
+    );
+    console.log(
+      "PASS: 실제 Auth.js POST 6번째 로그인 차단·이메일 정규화 우회 방지",
+    );
+    // 60초를 실제로 기다리지 않고 같은 함수에 고정 시각을 주어 윈도우 경계를 검사합니다.
+    const now = Math.floor(Date.now() / 60000) * 60000 + 1000;
+    for (let n = 0; n < 2; n++)
+      await enforceLimit("test-window", marker, 2, 60000, now);
+    await assert.rejects(
+      () => enforceLimit("test-window", marker, 2, 60000, now),
+      (e) => e instanceof HttpError && e.status === 429,
+    );
+    await enforceLimit("test-window", marker, 2, 60000, now + 60000);
+    const bucket = await db
+      .collection("ratebuckets")
+      .findOne({ _id: { $regex: "^test-window:" } });
+    assert.ok(bucket.expiresAt instanceof Date);
+    console.log("PASS: 시간 창 경계에서 제한 복구·TTL 만료 필드 확인");
+  }
   assert.equal(
     (await admin.send(`/api/projects/${projectId}`, undefined, "DELETE"))
       .status,
@@ -276,6 +436,22 @@ try {
     }
     await db.collection("projects").deleteMany({ title: marker });
     await db.collection("users").deleteMany({ email: { $in: emails } });
+    await db
+      .collection("messages")
+      .deleteMany({ name: marker, content: marker });
+    // 테스트 계정·테스트 범위의 카운터만 정리합니다. 운영 IP 카운터는 삭제하지 않습니다.
+    await db
+      .collection("ratebuckets")
+      .deleteMany({
+        _id: {
+          $regex: `^test-window:.*${createHmac("sha256", process.env.AUTH_SECRET).update(`test-window:${marker}`).digest("hex")}$`,
+        },
+      });
+    if (
+      process.env.SECURITY_TESTS === "1" &&
+      /(_test|_ci)$/.test(process.env.MONGODB_DB || "")
+    )
+      await db.collection("ratebuckets").deleteMany({});
     console.log("검증용 계정·프로젝트 정리 완료. 기존 사용자 데이터 유지.");
   }
   await mongoose.disconnect();

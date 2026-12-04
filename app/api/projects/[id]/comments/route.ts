@@ -3,7 +3,14 @@ import { isValidObjectId } from "mongoose";
 import { connectDB } from "@/lib/db";
 import { ProjectModel } from "@/lib/models";
 import { serializeProject } from "@/lib/projects";
-import { text, failure, databaseRequired, InputError } from "@/lib/api";
+import {
+  text,
+  failure,
+  databaseRequired,
+  InputError,
+  jsonBody,
+} from "@/lib/api";
+import { enforceLimit, limits } from "@/lib/rate-limit";
 import { requireUser } from "@/lib/permissions";
 export async function POST(
   request: Request,
@@ -14,12 +21,18 @@ export async function POST(
     databaseRequired();
     const { id } = await params;
     if (!isValidObjectId(id)) throw new InputError("잘못된 프로젝트입니다.");
-    const b = await request.json();
+    const b = await jsonBody(request);
     const comment = {
       authorId: user.id,
       name: user.name,
       content: text(b.content, 1000),
     };
+    await enforceLimit(
+      "comment",
+      user.id,
+      limits.comment.max,
+      limits.comment.windowMs,
+    );
     await connectDB();
     const p = await ProjectModel.findByIdAndUpdate(
       id,

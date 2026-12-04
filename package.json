@@ -10,7 +10,9 @@
     "seed": "node scripts/seed.mjs",
     "setup:auth": "node scripts/setup-auth.mjs",
     "admin": "node scripts/set-admin.mjs",
-    "verify:auth": "node scripts/verify-auth.mjs"
+    "verify:auth": "node scripts/verify-auth.mjs",
+    "verify:security": "node --import tsx scripts/verify-security.mjs",
+    "test": "node --import tsx --test tests/security.test.tsx"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",
@@ -26,6 +28,7 @@
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.0"
   }
 }
